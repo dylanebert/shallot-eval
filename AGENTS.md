@@ -1,6 +1,6 @@
 # Shallot Eval Contract
 
-This evaluation admits Bun `1.4.3` from `.bun-version`/`packageManager`. Run `bun check`,
+This evaluation admits Bun `1.5.0` from `.bun-version`/`packageManager`. Run `bun check`,
 `bun run lint` and `bun run test`; these surface gates stay independent from task setup and grading.
 
 Eval owns the prompts, withheld task expectations, invocation records, and agent
@@ -49,3 +49,5 @@ Bun tests here never load engine TGSL, so this project has no Bun transform prel
 grading, and the surface checks are separate gates. Product checks do not claim that task tooling proves
 engine correctness. An agent stall is an Eval discoverability finding, not proof that an internal
 Shallot mechanism is broken.
+
+Pre-land check: `bun check && bun run lint && bun run test`.

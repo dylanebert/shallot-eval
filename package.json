@@ -2,7 +2,7 @@
     "name": "shallot-eval",
     "private": true,
     "type": "module",
-    "packageManager": "bun@1.4.3",
+    "packageManager": "bun@1.5.0",
     "scripts": {
         "test": "bun test --timeout=250",
         "lint": "biome check"
@@ -10,7 +10,7 @@
     "devDependencies": {
         "@biomejs/biome": "^2.5.13",
         "@dylanebert/shallot": "0.10.4-next.1",
-        "@types/bun": "^1.4.3",
+        "@types/bun": "^1.5.0",
         "playwright": "^1.63.0"
     }
 }
