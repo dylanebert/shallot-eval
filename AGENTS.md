@@ -45,6 +45,11 @@ task failure is `FAIL`; a missing or unusable public instrument is `INCOMPLETE`,
 identity, when present in the subject's existing output, is provenance only; Eval does not grade
 adapter class. Grading tears down its ephemeral app server and leaves no tabs.
 
+After changing a probe, a measure or the grader, run `bun scripts/qualify.ts [<task>[/<fixture>]]`. It
+grades each withheld `good*`, `bad*` and `incomplete*` fixture in `tasks/`, about 15 s apiece, and fails
+on any other verdict than its name's. It needs Playwright's Chromium and a GPU, and runs no model. A
+task without a good fixture is not known to be passable.
+
 Bun tests here never load engine TGSL, so this project has no Bun transform preload. Task setup,
 grading, and the surface checks are separate gates. Product checks do not claim that task tooling proves
 engine correctness. An agent stall is an Eval discoverability finding, not proof that an internal

@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type EngineIdentity, installedEngineIdentity } from "../scripts/engine";
+import { validateEvalProject } from "./project";
 import { deriveResultKind } from "./result";
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -58,15 +59,6 @@ function unusedPort(): number {
     return port;
 }
 
-type EvalRecord = {
-    task?: string;
-    artifact?: {
-        kind?: string;
-        identity?: { version?: string; contentHash?: string };
-        sha256?: string;
-    };
-};
-
 function run(command: string[], cwd: string): CommandResult {
     const process = Bun.spawnSync(command, { cwd, stdout: "pipe", stderr: "pipe" });
     return {
@@ -89,67 +81,6 @@ async function runBrowser(command: string[], cwd: string): Promise<CommandResult
 function fail(message: string, output = ""): never {
     console.error(`${message}${output ? `\n${output.slice(-4_000)}` : ""}`);
     process.exit(1);
-}
-
-/**
- * Check the setup artifact boundary using filesystem and package metadata, not a source scan.
- * A grade may consume only a generated project with an installed packed Shallot package and the
- * matching immutable artifact record. Missing premises are unavailable instrumentation.
- */
-export function validateEvalProject(
-    project: string,
-    task: string,
-    engineIdentity: EngineIdentity = installedEngineIdentity(),
-): void {
-    const recordPath = join(project, ".eval.json");
-    const packagePath = join(project, "package.json");
-    const installedPath = join(project, "node_modules/@dylanebert/shallot");
-    if (!existsSync(recordPath)) throw new Error("setup record .eval.json is missing");
-    if (!existsSync(packagePath)) throw new Error("project package.json is missing");
-
-    let record: EvalRecord;
-    try {
-        record = JSON.parse(readFileSync(recordPath, "utf8")) as EvalRecord;
-    } catch (error) {
-        throw new Error(`setup record is not valid JSON: ${String(error)}`);
-    }
-    if (record.task !== task) throw new Error(`setup record task is not ${task}`);
-    if (record.artifact?.kind !== "local-pack-preflight")
-        throw new Error("setup record has no local package artifact identity");
-    const recordedIdentity = record.artifact.identity;
-    if (typeof recordedIdentity?.version !== "string")
-        throw new Error("setup record has no installed Shallot version");
-    if (!/^[0-9a-f]{64}$/.test(recordedIdentity.contentHash ?? ""))
-        throw new Error("setup record has no installed-package content hash");
-    if (
-        recordedIdentity.version !== engineIdentity.version ||
-        recordedIdentity.contentHash !== engineIdentity.contentHash
-    ) {
-        throw new Error("setup record identity does not match the installed Shallot package");
-    }
-    if (!/^[0-9a-f]{64}$/.test(record.artifact.sha256 ?? ""))
-        throw new Error("setup record has no SHA-256 package integrity");
-
-    const projectRoot = realpathSync(project);
-    const nodeModules = realpathSync(join(projectRoot, "node_modules"));
-    const installed = realpathSync(installedPath);
-    if (!installed.startsWith(`${nodeModules}/`))
-        throw new Error("installed Shallot package resolves outside the generated project");
-    const installedManifest = JSON.parse(readFileSync(join(installed, "package.json"), "utf8")) as {
-        name?: unknown;
-        version?: unknown;
-    };
-    if (installedManifest.name !== "@dylanebert/shallot")
-        throw new Error("installed package is not the public Shallot package");
-    if (installedManifest.version !== engineIdentity.version)
-        throw new Error("generated project uses a different Shallot package version");
-
-    const projectManifest = JSON.parse(readFileSync(packagePath, "utf8")) as {
-        dependencies?: Record<string, unknown>;
-    };
-    const dependency = projectManifest.dependencies?.["@dylanebert/shallot"];
-    if (typeof dependency !== "string" || !dependency.startsWith("file:"))
-        throw new Error("project is not using the recorded packed package artifact");
 }
 
 function playwrightConfig(project: string, gradeDir: string, port: number): string {
@@ -191,7 +122,24 @@ function playwrightSpec(task: string, bundlePath: string, resultPath: string): s
     return `import { writeFileSync } from "node:fs";
 import { expect, test } from "playwright/test";
 
+type Grade = { ok: boolean | null; checks: { name: string; ok: boolean | null; detail: string }[]; capture: string; reload?: string };
+type GradeWindow = Window & {
+    __shallotEvalTask?: string;
+    __shallotEvalGradeReady?: boolean;
+    __shallotEvalGrade?: { run: (earlier?: Grade) => Promise<Grade> };
+};
+const task = ${JSON.stringify(task)};
+
 test("withheld task claims", async ({ page }) => {
+    await page.exposeFunction("__shallotEvalInput", async (input: { key?: string; drag?: [number, number][] }) => {
+        if (input.key) await page.keyboard.press(input.key);
+        if (!input.drag) return;
+        const [from, ...path] = input.drag;
+        await page.mouse.move(...from);
+        await page.mouse.down();
+        for (const point of path) await page.mouse.move(...point);
+        await page.mouse.up();
+    });
     await page.goto("/", { waitUntil: "load" });
     const seat = await page.evaluate(async () => {
         const gpu = (navigator as Navigator & {
@@ -215,36 +163,24 @@ test("withheld task claims", async ({ page }) => {
             : undefined;
         return { runtime: navigator.userAgent, hardware };
     });
-    await page.addScriptTag({ path: ${JSON.stringify(bundlePath)} });
-    await page.evaluate((task) => {
-        (window as Window & { __shallotEvalTask?: string }).__shallotEvalTask = task;
-    }, ${JSON.stringify(task)});
-    await page.waitForFunction(
-        () =>
-            (window as Window & { __shallotEvalGradeReady?: boolean }).__shallotEvalGradeReady ===
-            true,
-        null,
-        { timeout: 10_000 },
-    );
-    if (${JSON.stringify(task)} === "color-on-key") {
-        await page.locator("canvas").evaluate((canvas) => { canvas.tabIndex = 0; });
-        await page.locator("canvas").focus();
+    const grade = async (earlier?: Grade) => {
+        await page.addScriptTag({ path: ${JSON.stringify(bundlePath)} });
+        await page.waitForFunction(() => (window as GradeWindow).__shallotEvalGradeReady === true, null, {
+            timeout: 10_000,
+        });
+        if (task === "color-on-key") await page.locator("canvas").evaluate((canvas) => { canvas.tabIndex = 0; });
+        return page.evaluate(({ task, earlier }) => {
+            const grade = window as GradeWindow;
+            grade.__shallotEvalTask = task;
+            if (!grade.__shallotEvalGrade) throw new Error("grade refused: withheld probe did not initialize");
+            return grade.__shallotEvalGrade.run(earlier);
+        }, { task, earlier });
+    };
+    let result = await grade();
+    if (result.reload) {
+        await page.reload({ waitUntil: "load" });
+        result = await grade(result);
     }
-    const pendingResult = page.evaluate(async () => {
-        const grade = (window as Window & {
-            __shallotEvalGrade?: {
-                run: () => Promise<{ ok: boolean | null; checks: { name: string; ok: boolean | null; detail: string }[]; capture: string }>;
-            };
-        }).__shallotEvalGrade;
-        if (!grade) throw new Error("grade refused: withheld probe did not initialize");
-        return grade.run();
-    });
-    if (${JSON.stringify(task)} === "color-on-key") {
-        await page.waitForFunction(() => (window as Window & { __shallotEvalKeyboardReady?: boolean }).__shallotEvalKeyboardReady);
-        await page.keyboard.press("Space");
-        await page.evaluate(() => { (window as Window & { __shallotEvalKeyboardDone?: boolean }).__shallotEvalKeyboardDone = true; });
-    }
-    const result = await pendingResult;
     const record = { ...result, ...seat };
     writeFileSync(${JSON.stringify(resultPath)}, JSON.stringify(record));
     expect(result.ok, JSON.stringify(result.checks)).toBe(true);
@@ -328,6 +264,7 @@ if (validationError) {
                 "silhouette.ts",
                 "falling.ts",
                 "foreground.ts",
+                "measure.ts",
                 "result.ts",
             ])
                 cpSync(join(ROOT, "src", file), join(probeDir, file));

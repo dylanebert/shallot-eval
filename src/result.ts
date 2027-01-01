@@ -8,10 +8,10 @@
 // typecheck, build or task-assertion failure still outranks an unavailable observation.
 export type ResultKind = "PASS" | "FAIL" | "INCOMPLETE";
 
-/** A missing observation never counts as success; a determined task failure remains decisive. */
+/** A missing observation never counts as success, and neither does none; a determined task failure remains decisive. */
 export function deriveGateOk(checks: readonly { ok: boolean | null }[]): boolean | null {
     if (checks.some((check) => check.ok === false)) return false;
-    if (checks.some((check) => check.ok === null)) return null;
+    if (!checks.length || checks.some((check) => check.ok === null)) return null;
     return true;
 }
 
@@ -26,8 +26,4 @@ export function deriveResultKind(
     // gate could not determine a required observation — INCOMPLETE.
     if (gateOk === null) return "INCOMPLETE";
     return gateOk ? "PASS" : "FAIL";
-}
-
-export function resultKindToPass(kind: ResultKind): boolean | null {
-    return kind === "PASS" ? true : kind === "FAIL" ? false : null;
 }

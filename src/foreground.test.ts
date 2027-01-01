@@ -54,3 +54,11 @@ test("a cube touching the border does not tint the dominant background estimate"
         pixels: 40 * 19,
     });
 });
+
+test("a cube just past the noise floor counts, and one that fills the view is not the background", () => {
+    expect(foregroundColor(frame([16, 16, 16], [20, 16, 16]))?.pixels).toBe(4);
+    const image = frame([16, 16, 16]);
+    for (let y = 1; y < 99; y++)
+        for (let x = 1; x < 99; x++) image.rgba.set([196, 0, 0, 255], (y * image.width + x) * 4);
+    expect(foregroundColor(image)).toEqual({ color: { r: 196, g: 0, b: 0 }, pixels: 98 * 98 });
+});

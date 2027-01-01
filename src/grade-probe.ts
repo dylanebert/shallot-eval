@@ -1,14 +1,10 @@
 import { CAPTURE_CONTRACT, type Capture, captureFrame } from "@dylanebert/shallot/rendering";
 import { type FallSample, fallEvidence } from "./falling";
 import { foregroundColor, isGreen, isWhite } from "./foreground";
+import { bands, blue, centroidY, diff, faceProfile, type Rgb, red, region, STILL } from "./measure";
 import { deriveGateOk } from "./result";
 import { silhouette, silhouetteDelta } from "./silhouette";
 
-interface Rgb {
-    r: number;
-    g: number;
-    b: number;
-}
 interface Assertion {
     name: string;
     ok: boolean | null;
@@ -18,13 +14,22 @@ interface Assertion {
 const assertions: Assertion[] = [];
 type GradeWindow = Window & {
     __shallotEvalTask?: string;
-    __shallotEvalGrade?: {
-        ready: true;
-        run: () => Promise<{ ok: boolean | null; checks: Assertion[]; capture: string }>;
-    };
+    __shallotEvalGrade?: { run: (earlier?: Grade) => Promise<Grade> };
     __shallotEvalGradeReady?: boolean;
-    __shallotEvalKeyboardReady?: boolean;
-    __shallotEvalKeyboardDone?: boolean;
+    /** Playwright's own keyboard and mouse, so input takes the path a person's does. */
+    __shallotEvalInput?: (input: { key: string } | { drag: [number, number][] }) => Promise<void>;
+};
+interface Grade {
+    ok: boolean | null;
+    checks: Assertion[];
+    capture: string;
+    /** The key whose colour must still show after the page is reloaded and graded again. */
+    reload?: string;
+}
+const input: NonNullable<GradeWindow["__shallotEvalInput"]> = (action) => {
+    const send = (window as GradeWindow).__shallotEvalInput;
+    if (!send) throw new Error("grade refused: no input driver");
+    return send(action);
 };
 const canvas = (): HTMLCanvasElement => {
     const element = document.querySelector("canvas");
@@ -63,63 +68,8 @@ async function shot(target = canvas()): Promise<Capture> {
     return frame;
 }
 
-function region(frame: Capture, x0: number, y0: number, x1: number, y1: number): Rgb {
-    const left = Math.floor(frame.width * x0);
-    const top = Math.floor(frame.height * y0);
-    const right = Math.max(left + 1, Math.floor(frame.width * x1));
-    const bottom = Math.max(top + 1, Math.floor(frame.height * y1));
-    let r = 0;
-    let g = 0;
-    let b = 0;
-    let count = 0;
-    for (let y = top; y < bottom; y++) {
-        for (let x = left; x < right; x++) {
-            const i = (y * frame.width + x) * 4;
-            r += frame.rgba[i];
-            g += frame.rgba[i + 1];
-            b += frame.rgba[i + 2];
-            count++;
-        }
-    }
-    return { r: r / count, g: g / count, b: b / count };
-}
-
-function diff(a: Capture, b: Capture): number {
-    if (a.width !== b.width || a.height !== b.height) return Number.POSITIVE_INFINITY;
-    let total = 0;
-    for (let i = 0; i < a.rgba.length; i += 4) {
-        total +=
-            Math.abs(a.rgba[i] - b.rgba[i]) +
-            Math.abs(a.rgba[i + 1] - b.rgba[i + 1]) +
-            Math.abs(a.rgba[i + 2] - b.rgba[i + 2]);
-    }
-    return total / (a.width * a.height * 3);
-}
-
 function assert(name: string, ok: boolean | null, detail: string): void {
     assertions.push({ name, ok, detail });
-}
-
-function blue(c: Rgb): boolean {
-    return c.b > 90 && c.b > c.r + 30 && c.b > c.g + 20;
-}
-function red(c: Rgb): boolean {
-    return c.r > 90 && c.r > c.g + 40 && c.r > c.b + 40;
-}
-function centroidY(frame: Capture, predicate: (rgb: Rgb) => boolean): number | null {
-    let sum = 0;
-    let count = 0;
-    for (let y = 0; y < frame.height; y++) {
-        for (let x = 0; x < frame.width; x++) {
-            const i = (y * frame.width + x) * 4;
-            const rgb = { r: frame.rgba[i], g: frame.rgba[i + 1], b: frame.rgba[i + 2] };
-            if (predicate(rgb)) {
-                sum += y;
-                count++;
-            }
-        }
-    }
-    return count === 0 ? null : sum / count / frame.height;
 }
 
 async function redBox(): Promise<void> {
@@ -136,11 +86,15 @@ async function redBox(): Promise<void> {
         corner.r + corner.g + corner.b < centre.r + centre.g + centre.b - 80,
         `${corner.r | 0},${corner.g | 0},${corner.b | 0}`,
     );
-    await new Promise((resolve) => setTimeout(resolve, 1200));
+    // Two intervals, so a turn that brings the cube back onto itself after one still shows.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const second = diff(first, await shot());
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    const delta = Math.max(second, diff(first, await shot()));
     assert(
         "scene is static, not spinning",
-        diff(first, await shot()) < 6,
-        "frame delta measured over 1.2s",
+        delta < STILL,
+        `largest frame delta ${delta.toFixed(2)} over 1.2s`,
     );
 }
 
@@ -175,36 +129,18 @@ async function orbitOnDrag(): Promise<void> {
     const idle = await shot();
     const box = canvas().getBoundingClientRect();
     const y = box.y + box.height / 2;
-    canvas().dispatchEvent(
-        new PointerEvent("pointerdown", {
-            bubbles: true,
-            clientX: box.x + box.width * 0.3,
-            clientY: y,
-            buttons: 1,
-        }),
-    );
-    for (let i = 1; i <= 12; i++) {
-        canvas().dispatchEvent(
-            new PointerEvent("pointermove", {
-                bubbles: true,
-                clientX: box.x + box.width * (0.3 + (0.4 * i) / 12),
-                clientY: y,
-                buttons: 1,
-            }),
-        );
-    }
-    canvas().dispatchEvent(
-        new PointerEvent("pointerup", {
-            bubbles: true,
-            clientX: box.x + box.width * 0.7,
-            clientY: y,
-        }),
-    );
+    await input({
+        drag: Array.from({ length: 13 }, (_, i) => [box.x + box.width * (0.3 + (0.4 * i) / 12), y]),
+    });
     await new Promise((resolve) => setTimeout(resolve, 300));
     const dragged = await shot();
     const idleDelta = diff(before, idle);
     const dragDelta = diff(idle, dragged);
-    assert("view holds still without input", idleDelta < 0.5, `idle delta ${idleDelta.toFixed(2)}`);
+    assert(
+        "view holds still without input",
+        idleDelta < STILL,
+        `idle delta ${idleDelta.toFixed(2)}`,
+    );
     assert(
         "dragging orbits the camera",
         dragDelta > 1 && dragDelta > idleDelta * 3,
@@ -222,9 +158,7 @@ async function colorOnKey(): Promise<void> {
             ? `${before.color.r | 0},${before.color.g | 0},${before.color.b | 0}; ${before.pixels} foreground pixels`
             : "undetermined: no cube pixels distinguishable from the border background",
     );
-    (window as GradeWindow).__shallotEvalKeyboardReady = true;
-    while (!(window as GradeWindow).__shallotEvalKeyboardDone)
-        await new Promise((resolve) => setTimeout(resolve, 10));
+    await input({ key: "Space" });
     const pressed = performance.now();
     // Observe the latched colour from 0.5 through 3 seconds, not only one transient frame.
     for (let target = 500; target <= 3000; target += 250) {
@@ -243,95 +177,32 @@ async function colorOnKey(): Promise<void> {
     }
 }
 
-async function persistColor(): Promise<void> {
+/** Returns the key to look for after a reload; given one, checks that its colour came back. */
+async function persistColor(restored?: string): Promise<string | undefined> {
+    const centre = async () => region(await shot(), 0.4, 0.4, 0.6, 0.6);
+    const shows = (key: string, color: Rgb) => (key === "Digit1" ? red : blue)(color);
+    if (restored) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        const color = await centre();
+        assert(
+            "the cube keeps its colour after a fresh load",
+            shows(restored, color),
+            `${restored}; ${color.r | 0},${color.g | 0},${color.b | 0}`,
+        );
+        return;
+    }
     canvas().focus();
-    const start = region(await shot(), 0.4, 0.4, 0.6, 0.6);
-    const targetKey = blue(start) ? "Digit1" : "Digit3";
-    const target = targetKey === "Digit1" ? red : blue;
-    window.dispatchEvent(
-        new KeyboardEvent("keydown", {
-            bubbles: true,
-            key: targetKey === "Digit1" ? "1" : "3",
-            code: targetKey,
-        }),
-    );
-    window.dispatchEvent(
-        new KeyboardEvent("keyup", {
-            bubbles: true,
-            key: targetKey === "Digit1" ? "1" : "3",
-            code: targetKey,
-        }),
-    );
+    // A colour the cube did not start with, so one fixed at load cannot pass.
+    const key = blue(await centre()) ? "Digit1" : "Digit3";
+    await input({ key });
     await new Promise((resolve) => setTimeout(resolve, 500));
+    const color = await centre();
     assert(
         "pressing the key paints the cube",
-        target(region(await shot(), 0.4, 0.4, 0.6, 0.6)),
-        targetKey,
+        shows(key, color),
+        `${key}; ${color.r | 0},${color.g | 0},${color.b | 0}`,
     );
-    const iframe = document.createElement("iframe");
-    iframe.src = location.href;
-    iframe.style.display = "none";
-    document.body.append(iframe);
-    await new Promise<void>((resolve, reject) => {
-        iframe.addEventListener("load", () => resolve(), { once: true });
-        iframe.addEventListener("error", () => reject(new Error("reload iframe failed")), {
-            once: true,
-        });
-    });
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    const restored = iframe.contentDocument?.querySelector("canvas");
-    assert(
-        "the cube keeps its colour after a fresh load",
-        restored instanceof HTMLCanvasElement &&
-            target(region(await shot(restored), 0.4, 0.4, 0.6, 0.6)),
-        targetKey,
-    );
-    iframe.remove();
-}
-
-function bands(values: number[]): { pp: number; crossings: number } {
-    if (values.length < 2) return { pp: 0, crossings: 0 };
-    const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
-    const pp = Math.max(...values) - Math.min(...values);
-    const margin = Math.max(8, pp * 0.2);
-    let crossings = 0;
-    let sign = 0;
-    for (const value of values) {
-        const delta = value - mean;
-        if (Math.abs(delta) < margin) continue;
-        const next = delta > 0 ? 1 : -1;
-        if (sign !== 0 && next !== sign) crossings++;
-        sign = next;
-    }
-    return { pp, crossings };
-}
-
-function faceProfile(frame: Capture, axis: "x" | "y", background: Rgb): number[] {
-    const count = Math.ceil((0.4 * (axis === "x" ? frame.width : frame.height)) / 2);
-    const values: number[] = [];
-    const contrast: number[] = [];
-    for (let i = 0; i < count; i++) {
-        const t0 = 0.3 + (0.4 * i) / count;
-        const t1 = 0.3 + (0.4 * (i + 1)) / count;
-        const sample =
-            axis === "x" ? region(frame, t0, 0.46, t1, 0.54) : region(frame, 0.46, t0, 0.54, t1);
-        values.push((sample.r + sample.g + sample.b) / 3);
-        contrast.push(
-            Math.max(
-                Math.abs(sample.r - background.r),
-                Math.abs(sample.g - background.g),
-                Math.abs(sample.b - background.b),
-            ),
-        );
-    }
-    let lo = 0;
-    while (lo < values.length && contrast[lo] <= 3) lo++;
-    if (lo === values.length) return [];
-    let hi = values.length - 1;
-    while (hi > lo && contrast[hi] <= 3) hi--;
-    lo = Math.min(lo + 2, hi);
-    hi = Math.max(hi - 2, lo);
-    return values.slice(lo, hi + 1);
+    return key;
 }
 
 async function stripedMaterial(): Promise<void> {
@@ -378,26 +249,29 @@ async function stripedMaterial(): Promise<void> {
     );
 }
 
-async function run(): Promise<{ ok: boolean | null; checks: Assertion[]; capture: string }> {
+async function run(earlier?: Grade): Promise<Grade> {
     await waitForCanvas();
     const task = (window as GradeWindow).__shallotEvalTask;
+    if (earlier) assertions.push(...earlier.checks);
+    let reload: string | undefined;
     if (task === "red-box") await redBox();
     else if (task === "falling-box") await fallingBox();
     else if (task === "orbit-on-drag") await orbitOnDrag();
     else if (task === "color-on-key") await colorOnKey();
-    else if (task === "persist-color") await persistColor();
+    else if (task === "persist-color") reload = await persistColor(earlier?.reload);
     else if (task === "striped-material") await stripedMaterial();
     else throw new Error(`unknown withheld task ${task}`);
     return {
         ok: deriveGateOk(assertions),
         checks: assertions,
         capture: `final-canvas ${CAPTURE_CONTRACT.width}x${CAPTURE_CONTRACT.height}@${CAPTURE_CONTRACT.deviceScale} rgba8-tight`,
+        reload,
     };
 }
 
 void waitForCanvas().then(() => {
     // Eval owns this tiny probe entrypoint; capture itself remains the installed public seam.
     const gradeWindow = window as GradeWindow;
-    gradeWindow.__shallotEvalGrade = { ready: true, run };
+    gradeWindow.__shallotEvalGrade = { run };
     gradeWindow.__shallotEvalGradeReady = true;
 });

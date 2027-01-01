@@ -1,12 +1,11 @@
 import { expect, test } from "bun:test";
-import { deriveGateOk, deriveResultKind, resultKindToPass } from "./result";
+import { deriveGateOk, deriveResultKind } from "./result";
 
 test("staging failure with successful build derives INCOMPLETE", () => {
     // The invariant: a staging failure (gate never ran, gateOk=null) with ok typecheck and build
     // derives INCOMPLETE, not PASS and not a crash.
     const kind = deriveResultKind(true, true, null);
     expect(kind).toBe("INCOMPLETE");
-    expect(resultKindToPass(kind)).toBe(null);
 }, 250);
 
 test("an unmeasurable outline with passing bands and motion derives INCOMPLETE", () => {
@@ -16,6 +15,7 @@ test("an unmeasurable outline with passing bands and motion derives INCOMPLETE",
 });
 
 test("determined observations remain PASS or FAIL, including beside an unknown", () => {
+    expect(deriveGateOk([])).toBeNull();
     expect(deriveGateOk([{ ok: true }, { ok: true }])).toBe(true);
     expect(deriveGateOk([{ ok: false }, { ok: true }])).toBe(false);
     expect(deriveGateOk([{ ok: null }, { ok: false }])).toBe(false);
