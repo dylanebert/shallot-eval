@@ -126,3 +126,14 @@ test("the engine's identity follows each file's path and bytes, not what it was 
     rmSync(at("package.json"));
     expect(() => installedEngineIdentity(installed)).toThrow("not installed");
 });
+
+test("a project that cannot be graded ends INCOMPLETE with its reason and a failing status", () => {
+    rmSync(join(project, ".eval.json"));
+    const script = join(import.meta.dir, "grade.ts");
+    const grade = Bun.spawnSync(["bun", script, "red-box", project, "--json"]);
+    expect(JSON.parse(grade.stdout.toString())).toMatchObject({
+        result: "INCOMPLETE",
+        error: "setup record .eval.json is missing",
+    });
+    expect(grade.exitCode).toBe(2);
+}, 5_000);
